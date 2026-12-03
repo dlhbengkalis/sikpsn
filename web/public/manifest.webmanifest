@@ -1,0 +1,12 @@
+{
+  "name": "SIKPSN Fasilitas Persampahan",
+  "short_name": "SIKPSN",
+  "description": "Pencatatan sampah masuk, pemilahan, sampah keluar, dan data TPA.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F6FB",
+  "theme_color": "#4F7DF3",
+  "icons": [
+    { "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

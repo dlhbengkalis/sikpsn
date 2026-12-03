@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: sikpsn
+    runtime: node
+    plan: starter            # disk permanen butuh plan berbayar
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /login
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data
+      - key: ENABLE_LIVE
+        value: "false"       # mode SIKPSN Produksi dimatikan di server publik
+    disk:
+      name: sikpsn-data
+      mountPath: /var/data
+      sizeGB: 1
