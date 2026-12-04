@@ -3,7 +3,9 @@ import type { Entry } from '../lib/types';
 import { KIND_META, fmtDate, fmtNumber, fmtTime, unitLabel } from '../lib/format';
 import { Icon } from './Icon';
 
-export function EntryCard({ entry, showArrow = true }: { entry: Entry; showArrow?: boolean }) {
+export function EntryCard({
+  entry, showArrow = true, onDelete,
+}: { entry: Entry; showArrow?: boolean; onDelete?: (entry: Entry) => void }) {
   const meta = KIND_META[entry.kind];
   const vehicle = entry.vehicle ? `${entry.vehicle.license_number} · ${entry.vehicle.type}` : 'Tanpa kendaraan';
   const amount = `${fmtNumber(entry.amount)} ${unitLabel(entry.unit)}`;
@@ -32,6 +34,22 @@ export function EntryCard({ entry, showArrow = true }: { entry: Entry; showArrow
         </div>
         {secondary && <div className="entry-sub"><Icon name="git-branch-outline" size={13} />{secondary}</div>}
       </div>
+      {onDelete && (
+        <button
+          type="button"
+          className="icon-button danger"
+          title="Hapus data ini"
+          aria-label="Hapus data ini"
+          style={{ flexShrink: 0, alignSelf: 'center' }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onDelete(entry);
+          }}
+        >
+          <Icon name="trash-outline" size={19} />
+        </button>
+      )}
       {showArrow && <Icon name="chevron-forward" size={18} className="entry-arrow" />}
     </Link>
   );

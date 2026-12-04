@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
-import type { PageResult } from '../lib/types';
-import { KIND_META } from '../lib/format';
+import type { Entry, PageResult } from '../lib/types';
+import { KIND_META, fmtDate, fmtNumber, fmtTime, unitLabel } from '../lib/format';
 import { EntryCard } from '../components/EntryCard';
 import { Icon } from '../components/Icon';
-import { EmptyState, PageHeader, Segmented, Spinner } from '../components/ui';
+import { Modal } from '../components/Modal';
+import { EmptyState, PageHeader, Spinner } from '../components/ui';
 
 export function DataListPage() {
   const navigate = useNavigate();
   const { boot } = useAuth();
+  const toast = useToast();
   const live = boot?.mode === 'live';
   const [params, setParams] = useSearchParams();
   const [kind, setKind] = useState(params.get('kind') || '');
@@ -21,6 +24,9 @@ export function DataListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [confirm, setConfirm] = useState<Entry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebounced(search.trim()), 350);
@@ -51,6 +57,30 @@ export function DataListPage() {
     if (next) nextParams.set('kind', next); else nextParams.delete('kind');
     setParams(nextParams, { replace: true });
   }
+
+  function askDelete(entry: Entry) {
+    setDeleteError('');
+    setConfirm(entry);
+  }
+
+  async function handleDelete() {
+    if (!confirm) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await api.delete(`/api/entries/${encodeURIComponent(confirm.id)}`);
+      toast.showToast('Data berhasil dihapus.', 'success');
+      setConfirm(null);
+      if (result && result.data.length === 1 && page > 1) setPage((p) => p - 1);
+      else setReloadKey((k) => k + 1);
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Gagal menghapus data.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const confirmMeta = confirm ? KIND_META[confirm.kind] : null;
 
   return (
     <div className="page-stack">
@@ -133,7 +163,7 @@ export function DataListPage() {
         />
       ) : (
         <div className="entry-list">
-          {result.data.map((entry) => <EntryCard key={entry.id} entry={entry} />)}
+          {result.data.map((entry) => <EntryCard key={entry.id} entry={entry} onDelete={askDelete} />)}
         </div>
       )}
 
@@ -173,6 +203,44 @@ export function DataListPage() {
           </button>
         </div>
       )}
+
+      <Modal
+        open={Boolean(confirm)}
+        onClose={() => { if (!deleting) setConfirm(null); }}
+        title="Hapus data input"
+        subtitle={live
+          ? 'Data akan dihapus dari SIKPSN produksi (sistem nasional) dan tidak dapat dikembalikan.'
+          : 'Data yang dihapus tidak dapat dikembalikan.'}
+        size="sm"
+        footer={(
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirm(null)} disabled={deleting}>Batal</button>
+            <button type="button" className="btn btn-danger" onClick={handleDelete} disabled={deleting}>
+              {deleting ? <span className="spinner spinner-sm" /> : <Icon name="trash-outline" size={18} />}
+              {deleting ? 'Menghapus…' : 'Hapus'}
+            </button>
+          </>
+        )}
+      >
+        {confirm && confirmMeta && (
+          <div className="confirm-body">
+            <span className="confirm-icon"><Icon name="trash-outline" size={26} /></span>
+            <p>
+              <strong style={{ color: confirmMeta.color }}>{confirmMeta.short}</strong>
+              {' · '}{fmtNumber(confirm.amount)} {unitLabel(confirm.unit)}
+              <br />
+              {fmtDate(confirm.occurred_at)} pukul {fmtTime(confirm.occurred_at)}
+              {confirm.vehicle ? ` · ${confirm.vehicle.license_number}` : ''}
+            </p>
+            {deleteError && (
+              <div className="form-alert" role="alert">
+                <Icon name="alert-circle" size={18} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
