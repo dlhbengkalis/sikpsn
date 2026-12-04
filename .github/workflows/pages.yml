@@ -30,8 +30,8 @@ jobs:
       - name: Build frontend
         run: npm run build
         env:
-          # URL Edge Function Supabase. Bisa juga diatur lewat Settings > Secrets and variables > Actions > Variables.
-          VITE_API_BASE: ${{ vars.SIKPSN_API_BASE || 'https://GANTI-PROJECT-REF.supabase.co/functions/v1/sikpsn-api' }}
+          # URL Edge Function Supabase (proyek sikpsn). Bisa ditimpa lewat Settings > Secrets and variables > Actions > Variables.
+          VITE_API_BASE: ${{ vars.SIKPSN_API_BASE || 'https://mgpujmrlyhwgypctyhvd.supabase.co/functions/v1/sikpsn-api' }}
       - name: SPA fallback
         run: cp web/dist/index.html web/dist/404.html
       - uses: actions/upload-pages-artifact@v3
