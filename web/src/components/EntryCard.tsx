@@ -18,9 +18,9 @@ export function EntryCard({
         : null;
 
   return (
-    <Link to={`/data/${entry.id}`} className="entry-card">
+    <Link to={`/data/${entry.id}`} className="entry-card" title="Lihat detail data">
       <span className="entry-icon" style={{ background: meta.soft, color: meta.color }}>
-        <Icon name={meta.icon} size={20} />
+        <Icon name="document-text-outline" size={20} />
       </span>
       <div className="entry-main">
         <div className="entry-top">
