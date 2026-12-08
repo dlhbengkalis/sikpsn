@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -10,6 +10,27 @@ import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { EmptyState, PageHeader, Spinner } from '../components/ui';
 
+const PAGE_SIZE = 8;
+const MAX_PAGES = 100;
+
+const plateKey = (value?: string) => (value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+// API hanya mendukung halaman, jadi saat difilter seluruh halaman diambil dulu.
+async function fetchAllEntries(base: URLSearchParams, stopped: () => boolean) {
+  const data: Entry[] = [];
+  let totalPages = 1;
+  for (let page = 1; page <= Math.min(totalPages, MAX_PAGES) && !stopped(); page += 1) {
+    const query = new URLSearchParams(base);
+    query.set('page', String(page));
+    query.set('limit', '50');
+    const res = await api.get<PageResult>(`/api/entries?${query.toString()}`);
+    data.push(...res.data);
+    totalPages = res.total_pages;
+  }
+  data.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+  return { data, truncated: totalPages > MAX_PAGES };
+}
+
 export function DataListPage() {
   const navigate = useNavigate();
   const { boot } = useAuth();
@@ -19,6 +40,11 @@ export function DataListPage() {
   const [kind, setKind] = useState(params.get('kind') || '');
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [plate, setPlate] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const cache = useRef<{ key: string; data: Entry[]; truncated: boolean } | null>(null);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<PageResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,21 +61,55 @@ export function DataListPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [kind, debounced]);
+  }, [kind, debounced, dateFrom, dateTo, plate]);
+
+  const filtered = Boolean(dateFrom || dateTo || plateKey(plate));
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError('');
-    const query = new URLSearchParams({ page: String(page), limit: '8' });
-    if (kind) query.set('kind', kind);
-    if (debounced) query.set('q', debounced);
-    api.get<PageResult>(`/api/entries?${query.toString()}`)
+    const base = new URLSearchParams();
+    if (kind) base.set('kind', kind);
+    if (debounced) base.set('q', debounced);
+
+    async function load(): Promise<PageResult> {
+      if (!filtered) {
+        cache.current = null;
+        setTruncated(false);
+        base.set('page', String(page));
+        base.set('limit', String(PAGE_SIZE));
+        return api.get<PageResult>(`/api/entries?${base.toString()}`);
+      }
+      const key = `${base.toString()}|${reloadKey}`;
+      if (cache.current?.key !== key) {
+        const all = await fetchAllEntries(base, () => cancelled);
+        if (!cancelled) cache.current = { key, ...all };
+      }
+      const all = cache.current?.data || [];
+      const from = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity;
+      const to = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity;
+      const wanted = plateKey(plate);
+      const matches = all.filter((entry) => {
+        const time = new Date(entry.occurred_at).getTime();
+        return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
+      });
+      setTruncated(Boolean(cache.current?.truncated));
+      return {
+        data: matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+        page,
+        limit: PAGE_SIZE,
+        total: matches.length,
+        total_pages: Math.max(1, Math.ceil(matches.length / PAGE_SIZE)),
+      };
+    }
+
+    load()
       .then((data) => { if (!cancelled) setResult(data); })
       .catch((err) => { if (!cancelled) setError(err?.message || 'Gagal memuat data.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [page, kind, debounced, reloadKey]);
+  }, [page, kind, debounced, dateFrom, dateTo, plate, reloadKey]);
 
   function changeKind(next: string) {
     setKind(next);
@@ -98,7 +158,7 @@ export function DataListPage() {
       {live ? (
         <div className="live-list-note">
           <Icon name="information-circle-outline" size={16} />
-          <span>Menampilkan data langsung dari SIKPSN produksi. Filter jenis dan pencarian lanjutan belum tersedia.</span>
+          <span>Menampilkan data langsung dari SIKPSN produksi. Pencarian tanggal dan nomor polisi dapat memerlukan waktu beberapa saat.</span>
         </div>
       ) : (
         <div className="list-toolbar">
@@ -136,6 +196,38 @@ export function DataListPage() {
         </div>
       )}
 
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 }}>
+        {[
+          { label: 'Dari tanggal', type: 'date', value: dateFrom, set: setDateFrom },
+          { label: 'Sampai tanggal', type: 'date', value: dateTo, set: setDateTo },
+          { label: 'Nomor polisi (BM)', type: 'text', value: plate, set: setPlate },
+        ].map((field) => (
+          <label key={field.label} style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 160px', maxWidth: 230, fontSize: 11, fontWeight: 700 }}>
+            {field.label}
+            <input
+              type={field.type}
+              className="input"
+              value={field.value}
+              list={field.type === 'text' ? 'plate-options' : undefined}
+              placeholder={field.type === 'text' ? 'Mis. BM 8012' : undefined}
+              onChange={(event) => field.set(event.target.value)}
+            />
+          </label>
+        ))}
+        <datalist id="plate-options">
+          {boot?.vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.license_number} />)}
+        </datalist>
+        {filtered && (
+          <button type="button" className="btn btn-ghost" onClick={() => { setDateFrom(''); setDateTo(''); setPlate(''); }}>
+            <Icon name="close-circle" size={16} /> Reset
+          </button>
+        )}
+      </div>
+
+      {truncated && (
+        <div className="local-data-note">Pencarian hanya mencakup 5.000 catatan pertama dari SIKPSN.</div>
+      )}
+
       <div className="list-meta">
         <span>
           {loading ? 'Memuat…' : `${result?.total ?? 0} catatan`}
@@ -158,7 +250,7 @@ export function DataListPage() {
         <EmptyState
           icon="file-tray-outline"
           title="Tidak ada data"
-          description={search || kind ? 'Coba ubah filter atau kata kunci pencarian.' : 'Belum ada pencatatan. Mulai dengan input sampah masuk.'}
+          description={search || kind || filtered ? 'Coba ubah filter atau kata kunci pencarian.' : 'Belum ada pencatatan. Mulai dengan input sampah masuk.'}
           action={<button type="button" className="btn btn-primary" onClick={() => navigate('/input/masuk')}>Input Sampah Masuk</button>}
         />
       ) : (
