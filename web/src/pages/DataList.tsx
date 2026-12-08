@@ -10,7 +10,6 @@ import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { EmptyState, PageHeader, Spinner } from '../components/ui';
 
-const PAGE_SIZE = 8;
 const MAX_PAGES = 100;
 
 const plateKey = (value?: string) => (value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -34,7 +33,6 @@ export function DataListPage() {
   const [dateTo, setDateTo] = useState('');
   const [plate, setPlate] = useState('');
   const [all, setAll] = useState<AllEntries | null>(null);
-  const [page, setPage] = useState(1);
   const [reloadKey, setReloadKey] = useState(0);
   const [confirm, setConfirm] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -44,10 +42,6 @@ export function DataListPage() {
     const t = window.setTimeout(() => setDebounced(search.trim()), 350);
     return () => window.clearTimeout(t);
   }, [search]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [kind, debounced, dateFrom, dateTo, plate]);
 
   const filtered = Boolean(dateFrom || dateTo || plateKey(plate));
 
@@ -96,22 +90,13 @@ export function DataListPage() {
   const from = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity;
   const to = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity;
   const wanted = plateKey(plate);
-  // Urutan: paling lama ke paling baru, berlaku untuk seluruh halaman.
+  // Urutan: paling lama ke paling baru, semua baris ditampilkan sekaligus.
   const matches = (current?.data || [])
     .filter((entry) => {
       const time = new Date(entry.occurred_at).getTime();
       return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
     })
     .sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.created_at.localeCompare(b.created_at));
-  const totalPages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
-  const shownPage = Math.min(page, totalPages);
-  const view: PageResult = {
-    data: matches.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE),
-    page: shownPage,
-    limit: PAGE_SIZE,
-    total: matches.length,
-    total_pages: totalPages,
-  };
   const searching = !current?.done;
   // Tanpa filter, tunggu data lengkap agar baris tidak berpindah-pindah.
   const busy = searching && (!filtered || matches.length === 0);
@@ -138,7 +123,6 @@ export function DataListPage() {
       saved = null;
       toast.showToast('Data berhasil dihapus.', 'success');
       setConfirm(null);
-      if (view.data.length === 1 && view.page > 1) setPage(view.page - 1);
       setReloadKey((k) => k + 1);
     } catch (err: any) {
       setDeleteError(err?.message || 'Gagal menghapus data.');
@@ -237,13 +221,10 @@ export function DataListPage() {
 
       <div className="list-meta">
         <span>
-          {busy ? 'Memuat…' : `${view?.total ?? 0} catatan`}
+          {busy ? 'Memuat…' : `${matches.length} catatan`}
           {searching && !busy ? ` · masih mencari (${current?.data.length ?? 0} data diperiksa)…` : ''}
           {kind && !busy ? ` · ${KIND_META[kind as keyof typeof KIND_META]?.label}` : ''}
         </span>
-        {!busy && view.total > 0 && (
-          <span>Halaman {view.page} dari {view.total_pages}</span>
-        )}
       </div>
 
       {failure ? (
@@ -254,7 +235,7 @@ export function DataListPage() {
         </div>
       ) : busy ? (
         <Spinner label="Memuat data input…" />
-      ) : view.data.length === 0 ? (
+      ) : matches.length === 0 ? (
         <EmptyState
           icon="file-tray-outline"
           title="Tidak ada data"
@@ -263,44 +244,7 @@ export function DataListPage() {
         />
       ) : (
         <div className="entry-list">
-          {view.data.map((entry) => <EntryCard key={entry.id} entry={entry} onDelete={askDelete} />)}
-        </div>
-      )}
-
-      {!busy && view.total_pages > 1 && (
-        <div className="pagination">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={view.page <= 1}
-            onClick={() => setPage(Math.max(1, view.page - 1))}
-          >
-            <Icon name="chevron-back" size={16} /> Sebelumnya
-          </button>
-          <div className="pagination-pages">
-            {Array.from({ length: view.total_pages }, (_, i) => i + 1)
-              .filter((p) => Math.abs(p - view.page) <= 1 || p === 1 || p === view.total_pages)
-              .map((p, index, arr) => (
-                <span key={p} className="pagination-slot">
-                  {index > 0 && arr[index - 1] !== p - 1 && <span className="pagination-gap">…</span>}
-                  <button
-                    type="button"
-                    className={`page-button ${p === view.page ? 'active' : ''}`}
-                    onClick={() => setPage(p)}
-                  >
-                    {p}
-                  </button>
-                </span>
-              ))}
-          </div>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={view.page >= view.total_pages}
-            onClick={() => setPage(Math.min(view.total_pages, view.page + 1))}
-          >
-            Selanjutnya <Icon name="chevron-forward" size={16} />
-          </button>
+          {matches.map((entry) => <EntryCard key={entry.id} entry={entry} onDelete={askDelete} />)}
         </div>
       )}
 
