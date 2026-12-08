@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -15,21 +15,11 @@ const MAX_PAGES = 100;
 
 const plateKey = (value?: string) => (value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-// API hanya mendukung halaman, jadi saat difilter seluruh halaman diambil dulu.
-async function fetchAllEntries(base: URLSearchParams, stopped: () => boolean) {
-  const data: Entry[] = [];
-  let totalPages = 1;
-  for (let page = 1; page <= Math.min(totalPages, MAX_PAGES) && !stopped(); page += 1) {
-    const query = new URLSearchParams(base);
-    query.set('page', String(page));
-    query.set('limit', '50');
-    const res = await api.get<PageResult>(`/api/entries?${query.toString()}`);
-    data.push(...res.data);
-    totalPages = res.total_pages;
-  }
-  data.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-  return { data, truncated: totalPages > MAX_PAGES };
-}
+type AllEntries = { key: string; data: Entry[]; done: boolean; truncated: boolean; error: string };
+
+const PARALLEL = 5;
+// Disimpan selama tab terbuka agar pencarian berikutnya langsung tampil.
+let saved: { key: string; data: Entry[]; truncated: boolean } | null = null;
 
 export function DataListPage() {
   const navigate = useNavigate();
@@ -43,8 +33,7 @@ export function DataListPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [plate, setPlate] = useState('');
-  const [truncated, setTruncated] = useState(false);
-  const cache = useRef<{ key: string; data: Entry[]; truncated: boolean } | null>(null);
+  const [all, setAll] = useState<AllEntries | null>(null);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<PageResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,51 +54,88 @@ export function DataListPage() {
 
   const filtered = Boolean(dateFrom || dateTo || plateKey(plate));
 
+  // Seluruh data diambil di latar belakang begitu halaman dibuka, lalu disaring di
+  // browser. Salinan sebelumnya dipakai dulu sambil data terbaru diambil.
+  const cacheKey = `${boot?.user.id}|${boot?.facility.id}|${kind}|${debounced}`;
+  const allKey = `${cacheKey}|${reloadKey}`;
+
   useEffect(() => {
+    let cancelled = false;
+    const old = saved?.key === cacheKey ? saved : null;
+    const pages: Entry[][] = [];
+    const collected = () => pages.flat();
+    setAll({ key: allKey, data: old?.data || [], done: Boolean(old), truncated: Boolean(old?.truncated), error: '' });
+
+    const getPage = async (n: number) => {
+      const query = new URLSearchParams({ page: String(n), limit: '50' });
+      if (kind) query.set('kind', kind);
+      if (debounced) query.set('q', debounced);
+      const res = await api.get<PageResult>(`/api/entries?${query.toString()}`);
+      pages[n - 1] = res.data;
+      return res.total_pages;
+    };
+
+    async function loadAll() {
+      try {
+        const totalPages = await getPage(1);
+        const last = Math.min(totalPages, MAX_PAGES);
+        for (let n = 2; n <= last && !cancelled; n += PARALLEL) {
+          if (!old) setAll({ key: allKey, data: collected(), done: false, truncated: false, error: '' });
+          const batch = Array.from({ length: Math.min(PARALLEL, last - n + 1) }, (_, i) => getPage(n + i));
+          await Promise.all(batch);
+        }
+        if (cancelled) return;
+        saved = { key: cacheKey, data: collected(), truncated: totalPages > MAX_PAGES };
+        setAll({ ...saved, key: allKey, done: true, error: '' });
+      } catch (err: any) {
+        if (!cancelled && !old) setAll({ key: allKey, data: collected(), done: true, truncated: false, error: err?.message || 'Gagal memuat data.' });
+      }
+    }
+    loadAll();
+    return () => { cancelled = true; };
+  }, [allKey]);
+
+  useEffect(() => {
+    if (filtered) return undefined;
     let cancelled = false;
     setLoading(true);
     setError('');
-    const base = new URLSearchParams();
-    if (kind) base.set('kind', kind);
-    if (debounced) base.set('q', debounced);
-
-    async function load(): Promise<PageResult> {
-      if (!filtered) {
-        cache.current = null;
-        setTruncated(false);
-        base.set('page', String(page));
-        base.set('limit', String(PAGE_SIZE));
-        return api.get<PageResult>(`/api/entries?${base.toString()}`);
-      }
-      const key = `${base.toString()}|${reloadKey}`;
-      if (cache.current?.key !== key) {
-        const all = await fetchAllEntries(base, () => cancelled);
-        if (!cancelled) cache.current = { key, ...all };
-      }
-      const all = cache.current?.data || [];
-      const from = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity;
-      const to = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity;
-      const wanted = plateKey(plate);
-      const matches = all.filter((entry) => {
-        const time = new Date(entry.occurred_at).getTime();
-        return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
-      });
-      setTruncated(Boolean(cache.current?.truncated));
-      return {
-        data: matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
-        page,
-        limit: PAGE_SIZE,
-        total: matches.length,
-        total_pages: Math.max(1, Math.ceil(matches.length / PAGE_SIZE)),
-      };
-    }
-
-    load()
+    const query = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
+    if (kind) query.set('kind', kind);
+    if (debounced) query.set('q', debounced);
+    api.get<PageResult>(`/api/entries?${query.toString()}`)
       .then((data) => { if (!cancelled) setResult(data); })
       .catch((err) => { if (!cancelled) setError(err?.message || 'Gagal memuat data.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [page, kind, debounced, dateFrom, dateTo, plate, reloadKey]);
+  }, [page, kind, debounced, reloadKey, filtered]);
+
+  const current = all?.key === allKey ? all : null;
+  const from = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity;
+  const to = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity;
+  const wanted = plateKey(plate);
+  const matches = filtered
+    ? (current?.data || [])
+      .filter((entry) => {
+        const time = new Date(entry.occurred_at).getTime();
+        return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
+      })
+      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))
+    : [];
+  const totalPages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const shownPage = Math.min(page, totalPages);
+  const view: PageResult | null = filtered
+    ? {
+      data: matches.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE),
+      page: shownPage,
+      limit: PAGE_SIZE,
+      total: matches.length,
+      total_pages: totalPages,
+    }
+    : result;
+  const searching = filtered && !current?.done;
+  const busy = filtered ? searching && matches.length === 0 : loading;
+  const failure = filtered ? current?.error || '' : error;
 
   function changeKind(next: string) {
     setKind(next);
@@ -129,10 +155,11 @@ export function DataListPage() {
     setDeleteError('');
     try {
       await api.delete(`/api/entries/${encodeURIComponent(confirm.id)}`);
+      saved = null;
       toast.showToast('Data berhasil dihapus.', 'success');
       setConfirm(null);
-      if (result && result.data.length === 1 && page > 1) setPage((p) => p - 1);
-      else setReloadKey((k) => k + 1);
+      if (view && view.data.length === 1 && view.page > 1) setPage(view.page - 1);
+      setReloadKey((k) => k + 1);
     } catch (err: any) {
       setDeleteError(err?.message || 'Gagal menghapus data.');
     } finally {
@@ -224,29 +251,30 @@ export function DataListPage() {
         )}
       </div>
 
-      {truncated && (
+      {filtered && current?.truncated && (
         <div className="local-data-note">Pencarian hanya mencakup 5.000 catatan pertama dari SIKPSN.</div>
       )}
 
       <div className="list-meta">
         <span>
-          {loading ? 'Memuat…' : `${result?.total ?? 0} catatan`}
-          {kind && !loading ? ` · ${KIND_META[kind as keyof typeof KIND_META]?.label}` : ''}
+          {busy ? 'Mencari…' : `${view?.total ?? 0} catatan`}
+          {searching && !busy ? ` · masih mencari (${current?.data.length ?? 0} data diperiksa)…` : ''}
+          {kind && !busy ? ` · ${KIND_META[kind as keyof typeof KIND_META]?.label}` : ''}
         </span>
-        {result && result.total > 0 && (
-          <span>Halaman {result.page} dari {result.total_pages}</span>
+        {view && view.total > 0 && (
+          <span>Halaman {view.page} dari {view.total_pages}</span>
         )}
       </div>
 
-      {error ? (
+      {failure ? (
         <div className="error-panel">
           <Icon name="alert-circle-outline" size={24} />
-          <div><strong>Gagal memuat data</strong><p>{error}</p></div>
+          <div><strong>Gagal memuat data</strong><p>{failure}</p></div>
           <button type="button" className="btn btn-primary" onClick={() => setReloadKey((k) => k + 1)}>Coba lagi</button>
         </div>
-      ) : loading ? (
+      ) : busy ? (
         <Spinner label="Memuat data input…" />
-      ) : !result || result.data.length === 0 ? (
+      ) : !view || view.data.length === 0 ? (
         <EmptyState
           icon="file-tray-outline"
           title="Tidak ada data"
@@ -255,29 +283,29 @@ export function DataListPage() {
         />
       ) : (
         <div className="entry-list">
-          {result.data.map((entry) => <EntryCard key={entry.id} entry={entry} onDelete={askDelete} />)}
+          {view.data.map((entry) => <EntryCard key={entry.id} entry={entry} onDelete={askDelete} />)}
         </div>
       )}
 
-      {result && result.total_pages > 1 && (
+      {view && view.total_pages > 1 && (
         <div className="pagination">
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={result.page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={view.page <= 1}
+            onClick={() => setPage(Math.max(1, view.page - 1))}
           >
             <Icon name="chevron-back" size={16} /> Sebelumnya
           </button>
           <div className="pagination-pages">
-            {Array.from({ length: result.total_pages }, (_, i) => i + 1)
-              .filter((p) => Math.abs(p - result.page) <= 1 || p === 1 || p === result.total_pages)
+            {Array.from({ length: view.total_pages }, (_, i) => i + 1)
+              .filter((p) => Math.abs(p - view.page) <= 1 || p === 1 || p === view.total_pages)
               .map((p, index, arr) => (
                 <span key={p} className="pagination-slot">
                   {index > 0 && arr[index - 1] !== p - 1 && <span className="pagination-gap">…</span>}
                   <button
                     type="button"
-                    className={`page-button ${p === result.page ? 'active' : ''}`}
+                    className={`page-button ${p === view.page ? 'active' : ''}`}
                     onClick={() => setPage(p)}
                   >
                     {p}
@@ -288,8 +316,8 @@ export function DataListPage() {
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={result.page >= result.total_pages}
-            onClick={() => setPage((p) => Math.min(result.total_pages, p + 1))}
+            disabled={view.page >= view.total_pages}
+            onClick={() => setPage(Math.min(view.total_pages, view.page + 1))}
           >
             Selanjutnya <Icon name="chevron-forward" size={16} />
           </button>
