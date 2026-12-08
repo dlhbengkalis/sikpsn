@@ -76,7 +76,7 @@ export function EntryFormPage({ kind }: { kind: Kind }) {
   const [vehicleId, setVehicleId] = useState('');
   const [sourceId, setSourceId] = useState('');
   const [destId, setDestId] = useState('');
-  const [unit, setUnit] = useState('M3');
+  const [unit, setUnit] = useState('KG');
   const [amount, setAmount] = useState('');
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [breakdown, setBreakdown] = useState<Record<string, string>>({});
