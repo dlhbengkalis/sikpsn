@@ -35,9 +35,6 @@ export function DataListPage() {
   const [plate, setPlate] = useState('');
   const [all, setAll] = useState<AllEntries | null>(null);
   const [page, setPage] = useState(1);
-  const [result, setResult] = useState<PageResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [confirm, setConfirm] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -95,47 +92,30 @@ export function DataListPage() {
     return () => { cancelled = true; };
   }, [allKey]);
 
-  useEffect(() => {
-    if (filtered) return undefined;
-    let cancelled = false;
-    setLoading(true);
-    setError('');
-    const query = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE) });
-    if (kind) query.set('kind', kind);
-    if (debounced) query.set('q', debounced);
-    api.get<PageResult>(`/api/entries?${query.toString()}`)
-      .then((data) => { if (!cancelled) setResult(data); })
-      .catch((err) => { if (!cancelled) setError(err?.message || 'Gagal memuat data.'); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [page, kind, debounced, reloadKey, filtered]);
-
   const current = all?.key === allKey ? all : null;
   const from = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity;
   const to = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity;
   const wanted = plateKey(plate);
-  const matches = filtered
-    ? (current?.data || [])
-      .filter((entry) => {
-        const time = new Date(entry.occurred_at).getTime();
-        return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
-      })
-      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))
-    : [];
+  // Urutan: paling lama ke paling baru, berlaku untuk seluruh halaman.
+  const matches = (current?.data || [])
+    .filter((entry) => {
+      const time = new Date(entry.occurred_at).getTime();
+      return time >= from && time <= to && (!wanted || plateKey(entry.vehicle?.license_number).includes(wanted));
+    })
+    .sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.created_at.localeCompare(b.created_at));
   const totalPages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
   const shownPage = Math.min(page, totalPages);
-  const view: PageResult | null = filtered
-    ? {
-      data: matches.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE),
-      page: shownPage,
-      limit: PAGE_SIZE,
-      total: matches.length,
-      total_pages: totalPages,
-    }
-    : result;
-  const searching = filtered && !current?.done;
-  const busy = filtered ? searching && matches.length === 0 : loading;
-  const failure = filtered ? current?.error || '' : error;
+  const view: PageResult = {
+    data: matches.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE),
+    page: shownPage,
+    limit: PAGE_SIZE,
+    total: matches.length,
+    total_pages: totalPages,
+  };
+  const searching = !current?.done;
+  // Tanpa filter, tunggu data lengkap agar baris tidak berpindah-pindah.
+  const busy = searching && (!filtered || matches.length === 0);
+  const failure = current?.error || '';
 
   function changeKind(next: string) {
     setKind(next);
@@ -158,7 +138,7 @@ export function DataListPage() {
       saved = null;
       toast.showToast('Data berhasil dihapus.', 'success');
       setConfirm(null);
-      if (view && view.data.length === 1 && view.page > 1) setPage(view.page - 1);
+      if (view.data.length === 1 && view.page > 1) setPage(view.page - 1);
       setReloadKey((k) => k + 1);
     } catch (err: any) {
       setDeleteError(err?.message || 'Gagal menghapus data.');
@@ -173,7 +153,7 @@ export function DataListPage() {
     <div className="page-stack">
       <PageHeader
         title="Data Input"
-        subtitle="Seluruh riwayat pencatatan sampah fasilitas Anda."
+        subtitle="Seluruh riwayat pencatatan sampah fasilitas Anda, urut dari yang paling lama."
         actions={(
           <button type="button" className="btn btn-primary" onClick={() => navigate('/input/masuk')}>
             <Icon name="add" size={18} />
@@ -251,17 +231,17 @@ export function DataListPage() {
         )}
       </div>
 
-      {filtered && current?.truncated && (
-        <div className="local-data-note">Pencarian hanya mencakup 5.000 catatan pertama dari SIKPSN.</div>
+      {current?.truncated && (
+        <div className="local-data-note">Hanya 5.000 catatan pertama dari SIKPSN yang ditampilkan.</div>
       )}
 
       <div className="list-meta">
         <span>
-          {busy ? 'Mencari…' : `${view?.total ?? 0} catatan`}
+          {busy ? 'Memuat…' : `${view?.total ?? 0} catatan`}
           {searching && !busy ? ` · masih mencari (${current?.data.length ?? 0} data diperiksa)…` : ''}
           {kind && !busy ? ` · ${KIND_META[kind as keyof typeof KIND_META]?.label}` : ''}
         </span>
-        {view && view.total > 0 && (
+        {!busy && view.total > 0 && (
           <span>Halaman {view.page} dari {view.total_pages}</span>
         )}
       </div>
@@ -274,7 +254,7 @@ export function DataListPage() {
         </div>
       ) : busy ? (
         <Spinner label="Memuat data input…" />
-      ) : !view || view.data.length === 0 ? (
+      ) : view.data.length === 0 ? (
         <EmptyState
           icon="file-tray-outline"
           title="Tidak ada data"
@@ -287,7 +267,7 @@ export function DataListPage() {
         </div>
       )}
 
-      {view && view.total_pages > 1 && (
+      {!busy && view.total_pages > 1 && (
         <div className="pagination">
           <button
             type="button"
